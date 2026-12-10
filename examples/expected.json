@@ -1,0 +1,7 @@
+{
+  "supported": ["SUPPORTED", "SUPPORTED"],
+  "unsupported": ["UNSUPPORTED"],
+  "in_between": ["PARTIAL"],
+  "contradicted": ["CONTRADICTED"],
+  "negation": ["CONTRADICTED"]
+}

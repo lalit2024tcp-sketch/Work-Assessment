@@ -1,0 +1,35 @@
+# Policy answer checker
+
+Small, deterministic checker for comparing answer claims with a reference policy.
+
+## Status
+
+Stage 1 scaffold. Claim splitting, retrieval, fact matching, verdict logic, and output are not implemented yet.
+
+## Interface
+
+The planned Python interface is `check(reference: str, answer: str) -> list[ClaimResult]`.
+The four core verdict labels are `SUPPORTED`, `PARTIAL`, `UNSUPPORTED`, and `CONTRADICTED`.
+
+## Run
+
+Planned CLI: `python policy_checker.py --reference FILE --answer FILE`.
+`--demo` resolves bundled fixtures from the `examples/` directory next to `policy_checker.py`, regardless of the current working directory. Demo checking is not implemented yet.
+
+Exit codes: `0` means every claim is `SUPPORTED`, `1` means at least one claim is not `SUPPORTED`, and `2` means a usage error.
+
+## Tests
+
+Run the standard-library test suite with `python -m unittest`.
+
+## Known limitations
+
+To be filled in as the checker is implemented.
+
+## One thing I'd change
+
+To be filled in after reviewing the finished checker.
+
+## How I used Codex
+
+To be filled in with a short description of the assistance used.
