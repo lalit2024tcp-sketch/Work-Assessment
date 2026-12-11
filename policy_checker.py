@@ -16,7 +16,7 @@ EXAMPLES_DIR = Path(__file__).resolve().parent / "examples"
 
 # Read from the Stage 3 score table, not tuned to make the example tests pass.
 UNSUPPORTED_RELEVANCE_THRESHOLD = 0.30
-# This high threshold is fragile: there is only about 0.11 between the in-between score (0.62) and supported paraphrase (0.74).
+# The supported paraphrase scores about 0.74, only 0.04 above 0.70; the in-between claim scores about 0.64.
 SUPPORTED_RELEVANCE_THRESHOLD = 0.70
 
 _STOPWORDS = {
@@ -317,9 +317,11 @@ def check(reference: str, answer: str) -> list[ClaimResult]:
 
     for claim in claims:
         retrieved = retrieve(claim, reference_sentences, top_k=2)
-        evidence = tuple(sentence for sentence, _ in retrieved)
         top_score = retrieved[0][1] if retrieved else 0.0
         eligible_evidence = [(sentence, score) for sentence, score in retrieved if score >= UNSUPPORTED_RELEVANCE_THRESHOLD]
+        evidence = tuple(sentence for sentence, _ in eligible_evidence)
+        if not evidence and retrieved:
+            evidence = (retrieved[0][0],)
 
         # Low relevance has no usable evidence to support the claim.
         if top_score < UNSUPPORTED_RELEVANCE_THRESHOLD:
@@ -402,7 +404,8 @@ def _print_text_results(results: list[ClaimResult]) -> None:
         _emit_ascii(f"Verdict: {result.verdict.value}")
         _emit_ascii(f"Relevance score: {result.relevance_score:.2f}")
         _emit_ascii(f"Claim text: {result.claim}")
-        _emit_ascii("Evidence:")
+        label = "Closest reference sentence (not supporting):" if result.verdict == Verdict.UNSUPPORTED else "Evidence:"
+        _emit_ascii(label)
         if result.evidence:
             for sentence in result.evidence:
                 _emit_ascii(f"- {sentence}")
@@ -411,7 +414,7 @@ def _print_text_results(results: list[ClaimResult]) -> None:
         _emit_ascii(f"Reason: {result.reason}")
     counts = _summary_counts(results)
     _emit_ascii(
-        f"Summary: {len(results)} claims: "
+        f"Summary: {len(results)} {'claim' if len(results) == 1 else 'claims'}: "
         + ", ".join(f"{counts[verdict.value]} {verdict.value}" for verdict in Verdict)
     )
 
@@ -423,7 +426,7 @@ def _print_json_results(results: list[ClaimResult]) -> None:
                 "claim": result.claim,
                 "verdict": result.verdict.value,
                 "evidence": list(result.evidence),
-                "relevance_score": result.relevance_score,
+                "relevance_score": round(result.relevance_score, 3),
                 "reason": result.reason,
             }
             for result in results
@@ -436,7 +439,7 @@ def _print_json_results(results: list[ClaimResult]) -> None:
 
 def _read_utf8(path: Path, label: str) -> str | None:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as error:
         safe_path = str(path).replace("\r", " ").replace("\n", " ")
         _emit_ascii(f"Error: cannot read {label} file '{safe_path}' ({type(error).__name__})", sys.stderr)
@@ -473,6 +476,7 @@ def _run_demo() -> int:
         _emit_ascii("Expected verdicts: " + (", ".join(expected_verdicts) or "(none)"))
         _emit_ascii("Actual verdicts: " + (", ".join(actual_verdicts) or "(none)"))
         _emit_ascii("MATCH" if matched else "MISMATCH")
+        print()
         _print_text_results(results)
         print()
     return 0 if all_match else 1
@@ -489,6 +493,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--reference and --answer are required unless --demo is used")
     reference = _read_utf8(args.reference, "reference")
     if reference is None:
+        return 2
+    if not split_claims(reference):
+        _emit_ascii("Error: reference contains no sentences", sys.stderr)
         return 2
     answer = _read_utf8(args.answer, "answer")
     if answer is None:

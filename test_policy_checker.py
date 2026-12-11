@@ -3,12 +3,14 @@
 import unittest
 from dataclasses import FrozenInstanceError
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from policy_checker import (
     EXAMPLES_DIR,
@@ -250,6 +252,12 @@ class EndToEndExampleTests(unittest.TestCase):
     def test_empty_answer_has_no_claims(self) -> None:
         self.assertEqual(check("Policy reference.", ""), [])
 
+    def test_evidence_only_contains_qualifying_sentences(self) -> None:
+        reference = (EXAMPLES_DIR / "reference.txt").read_text(encoding="utf-8")
+        claim = (EXAMPLES_DIR / "answer_in_between.txt").read_text(encoding="utf-8")
+        result = check(reference, claim)[0]
+        self.assertEqual(result.evidence, (split_claims(reference)[0],))
+
 
 # These held-out claims were NOT used to choose the relevance thresholds.
 class HeldOutBehaviorTests(unittest.TestCase):
@@ -303,7 +311,10 @@ class CLITests(unittest.TestCase):
         supported = EXAMPLES_DIR / "answer_supported.txt"
         unsupported = EXAMPLES_DIR / "answer_unsupported.txt"
         self.assertEqual(self.run_main(["--reference", str(self.reference), "--answer", str(supported)])[0], 0)
-        self.assertEqual(self.run_main(["--reference", str(self.reference), "--answer", str(unsupported)])[0], 1)
+        code, stdout, _ = self.run_main(["--reference", str(self.reference), "--answer", str(unsupported)])
+        self.assertEqual(code, 1)
+        self.assertIn("Closest reference sentence (not supporting):", stdout)
+        self.assertIn("Summary: 1 claim:", stdout)
 
     def test_empty_answer_returns_one_and_prints_message(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -320,6 +331,27 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(stdout, "")
         self.assertEqual(len(stderr.strip().splitlines()), 1)
+
+    def test_bom_in_answer_file_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            answer_path = Path(temporary) / "answer.txt"
+            answer_path.write_text("\ufeffCustomers may request a refund within 30 days of purchase.", encoding="utf-8")
+            code, stdout, _ = self.run_main(
+                ["--reference", str(self.reference), "--answer", str(answer_path), "--json"]
+            )
+        self.assertEqual(code, 0)
+        self.assertNotIn("\ufeff", json.loads(stdout)["results"][0]["claim"])
+
+    def test_empty_reference_returns_two_with_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            reference_path = Path(temporary) / "empty-reference.txt"
+            reference_path.write_text(" \n", encoding="utf-8")
+            code, stdout, stderr = self.run_main(
+                ["--reference", str(reference_path), "--answer", str(EXAMPLES_DIR / "answer_supported.txt")]
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr.strip(), "Error: reference contains no sentences")
 
     def test_json_is_parseable_and_summary_matches_results(self) -> None:
         answer = EXAMPLES_DIR / "answer_supported.txt"
@@ -340,13 +372,34 @@ class CLITests(unittest.TestCase):
         )
         self.assertEqual(payload["summary"]["total"], len(payload["results"]))
         self.assertEqual(sum(payload["summary"][verdict.value] for verdict in Verdict), len(payload["results"]))
+        direct_results = check(
+            self.reference.read_text(encoding="utf-8"),
+            answer.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(
+            [item["relevance_score"] for item in payload["results"]],
+            [round(result.relevance_score, 3) for result in direct_results],
+        )
 
     def test_demo_matches_all_examples(self) -> None:
         code, stdout, stderr = self.run_main(["--demo"])
         self.assertEqual(code, 0)
         self.assertEqual(stderr, "")
-        self.assertEqual(stdout.count("MATCH\n"), 5)
+        self.assertEqual(sum(line == "MATCH" for line in stdout.splitlines()), 5)
         self.assertNotIn("MISMATCH", stdout)
+        self.assertIn("MATCH\n\nClaim 1", stdout)
+
+    def test_demo_mismatch_returns_one(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            demo_dir = Path(temporary)
+            shutil.copyfile(EXAMPLES_DIR / "reference.txt", demo_dir / "reference.txt")
+            shutil.copyfile(EXAMPLES_DIR / "answer_supported.txt", demo_dir / "answer_case.txt")
+            (demo_dir / "expected.json").write_text('{"case": ["UNSUPPORTED"]}', encoding="utf-8")
+            stdout = StringIO()
+            with patch("policy_checker.EXAMPLES_DIR", demo_dir), redirect_stdout(stdout):
+                code = main(["--demo"])
+        self.assertEqual(code, 1)
+        self.assertIn("MISMATCH", stdout.getvalue())
 
     def test_demo_works_from_a_different_working_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

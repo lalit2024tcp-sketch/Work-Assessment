@@ -8,7 +8,7 @@ Stage 5: claim splitting, retrieval, per-claim verdicts, text/JSON CLI output, a
 
 ## Interface
 
-The planned Python interface is `check(reference: str, answer: str) -> list[ClaimResult]`.
+The Python interface is `check(reference: str, answer: str) -> list[ClaimResult]`.
 The four core verdict labels are `SUPPORTED`, `PARTIAL`, `UNSUPPORTED`, and `CONTRADICTED`.
 
 ## Run
@@ -25,10 +25,11 @@ python -m unittest
 ## Tests
 
 Run the standard-library test suite with `python -m unittest`.
+Tested with Python 3.13.5.
 
 ## Known limitations
 
-The splitter uses sentence terminators followed by whitespace or end of text, plus newlines. It does not split on commas or semicolons, so compound claims joined with those marks remain one claim. It protects decimal points and the abbreviations `e.g.`, `i.e.`, `approx.`, and `etc.`. Filler removal recognizes a small set of exact phrases and will not catch every greeting or conversational aside. Fact extraction recognizes digits only; spelled-out numbers such as `thirty` are not extracted. Negation compares the claim only with the top evidence sentence, so a claim that blends details supported by different sentences can miss a contradiction. Stemming is deliberately limited: `confirm` and `confirmation` remain different tokens because `-ation`, `-ion`, and `-ly` are not stemmed.
+The splitter uses sentence terminators followed by whitespace or end of text, plus newlines. It does not split on commas or semicolons, so compound claims joined with those marks remain one claim. It protects decimal points and the abbreviations `e.g.`, `i.e.`, `approx.`, and `etc.`. Filler removal recognizes a small set of exact phrases and will not catch every greeting or conversational aside. Fact extraction recognizes digits only; spelled-out numbers such as `thirty` are not extracted. Evidence output lists sentences above the relevance threshold, or the closest sentence when none qualify. Negation compares the claim only with the top evidence sentence, so a claim that blends details supported by different sentences can miss a contradiction. Stemming is deliberately limited: `confirm` and `confirmation` remain different tokens because `-ation`, `-ion`, and `-ly` are not stemmed.
 
 ## One thing I'd change
 
