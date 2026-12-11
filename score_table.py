@@ -1,9 +1,9 @@
-"""Print top-two evidence retrieval scores for fixtures and held-out claims."""
+"""Print top-two evidence retrieval scores for fixtures and extra probe claims."""
 
 from policy_checker import EXAMPLES_DIR, retrieve, split_claims
 
 
-HELD_OUT_CLAIMS = [
+EXTRA_PROBE_CLAIMS = [
     "Refunds can be requested by calling the 24-hour hotline.",
     "Gift cards can be refunded.",
     "You will receive an email confirming your request.",
@@ -22,7 +22,7 @@ def main() -> None:
     for answer_path in sorted(EXAMPLES_DIR.glob("answer_*.txt")):
         answer_text = answer_path.read_text(encoding="utf-8")
         claims.extend((answer_path.stem.removeprefix("answer_"), claim) for claim in split_claims(answer_text))
-    claims.extend(("held-out", claim) for claim in HELD_OUT_CLAIMS)
+    claims.extend(("probe", claim) for claim in EXTRA_PROBE_CLAIMS)
 
     for source, claim in claims:
         for rank, (sentence, score) in enumerate(retrieve(claim, reference_sentences, top_k=2), start=1):

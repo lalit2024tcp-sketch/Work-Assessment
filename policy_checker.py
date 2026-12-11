@@ -14,7 +14,7 @@ from pathlib import Path
 
 EXAMPLES_DIR = Path(__file__).resolve().parent / "examples"
 
-# Read from the Stage 3 score table, not tuned to make the example tests pass.
+# Chosen once from score_table.py output, not adjusted afterwards to make tests pass.
 UNSUPPORTED_RELEVANCE_THRESHOLD = 0.30
 # The supported paraphrase scores about 0.74, only 0.04 above 0.70; the in-between claim scores about 0.64.
 SUPPORTED_RELEVANCE_THRESHOLD = 0.70

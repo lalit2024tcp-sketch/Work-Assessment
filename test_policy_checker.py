@@ -259,8 +259,8 @@ class EndToEndExampleTests(unittest.TestCase):
         self.assertEqual(result.evidence, (split_claims(reference)[0],))
 
 
-# These held-out claims were NOT used to choose the relevance thresholds.
-class HeldOutBehaviorTests(unittest.TestCase):
+# These extra probe claims were seen when the thresholds were chosen, so they are not an independent validation.
+class ExtraProbeBehaviorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.reference = (EXAMPLES_DIR / "reference.txt").read_text(encoding="utf-8")
