@@ -1,4 +1,4 @@
-"""Deterministic policy-answer checker (implementation scaffold)."""
+"""Deterministic policy-answer checker; claim splitting is implemented."""
 
 from __future__ import annotations
 
@@ -27,29 +27,34 @@ class ClaimResult:
     reason: str
 
 
-_ABBREVIATIONS = ("e.g.", "i.e.", "approx.", "etc.")
+_ABBREVIATIONS = ("e.g.", "i.e.", "approx.")
 _FILLER = {
     "sure",
     "thanks for asking",
     "let me know if you need anything else",
+    "hope this helps",
+    "happy to help",
+    "of course",
+    "certainly",
 }
-_BULLET_PREFIX = re.compile(r"^\s*(?:[-*]\s+|\d+\.\s+)")
+_BULLET_PREFIX = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)")
 
 
 def _is_sentence_boundary(line: str, index: int) -> bool:
     """Whether punctuation at index ends a sentence within a line."""
     char = line[index]
+    # Requiring whitespace or end after punctuation also protects decimal points.
     if char not in ".!?" or (index + 1 < len(line) and not line[index + 1].isspace()):
         return False
 
     if char == ".":
-        before = line[index - 1] if index else ""
-        after = line[index + 1] if index + 1 < len(line) else ""
-        if before.isdigit() and after.isdigit():
-            return False
         prefix = line[: index + 1].casefold()
         if any(prefix.endswith(abbreviation) for abbreviation in _ABBREVIATIONS):
             return False
+        if prefix.endswith("etc."):
+            next_word = re.match(r"\s*([A-Za-z])", line[index + 1 :])
+            if next_word and next_word.group(1).islower():
+                return False
 
     return True
 
@@ -60,16 +65,40 @@ def _is_filler(fragment: str) -> bool:
 
 
 def split_claims(text: str) -> list[str]:
-    """Split text on sentence endings and newlines, dropping empty/filler parts.
+    """Split text into claims, joining hard-wrapped lines and dropping filler.
 
     Commas and semicolons are retained, so compound claims joined with them stay
-    together for the checker to assess as one claim.
+    together for the checker to assess as one claim. A line break splits only
+    after sentence punctuation, before a blank line, or before a bullet item.
     """
     claims: list[str] = []
+    logical_lines: list[str] = []
+    current = ""
+    previous_ends_sentence = False
+
     for raw_line in text.splitlines():
-        line = _BULLET_PREFIX.sub("", raw_line, count=1).strip()
-        if not line:
+        stripped = raw_line.strip()
+        starts_bullet = bool(_BULLET_PREFIX.match(raw_line))
+        if not stripped:
+            if current:
+                logical_lines.append(current)
+                current = ""
+            previous_ends_sentence = False
             continue
+
+        if current and (previous_ends_sentence or starts_bullet):
+            logical_lines.append(current)
+            current = ""
+
+        line = _BULLET_PREFIX.sub("", raw_line, count=1).strip()
+        if line:
+            current = f"{current} {line}".strip() if current else line
+        previous_ends_sentence = stripped.endswith((".", "!", "?"))
+
+    if current:
+        logical_lines.append(current)
+
+    for line in logical_lines:
 
         start = 0
         for index in range(len(line)):
