@@ -1,14 +1,24 @@
-"""Deterministic policy-answer checker; claim splitting is implemented."""
+"""Deterministic policy-answer checker; splitting and retrieval are implemented."""
 
 from __future__ import annotations
 
 import argparse
+import math
 import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
 EXAMPLES_DIR = Path(__file__).resolve().parent / "examples"
+
+# Threshold values are intentionally unset until the retrieval scores are reviewed.
+UNSUPPORTED_RELEVANCE_THRESHOLD: float | None = None
+SUPPORTED_RELEVANCE_THRESHOLD: float | None = None
+
+_STOPWORDS = {
+    "the", "a", "an", "is", "are", "be", "to", "of", "in", "on",
+    "from", "by", "and", "or", "it", "this", "that", "can", "may", "will",
+}
 
 
 class Verdict(str, Enum):
@@ -112,6 +122,71 @@ def split_claims(text: str) -> list[str]:
         if fragment and not _is_filler(fragment):
             claims.append(fragment)
     return claims
+
+
+def _stem(token: str) -> str:
+    """Apply a few readable suffix rules so common inflections share a stem."""
+    # Remove derivational "able" and past-tense "ed" endings (refund/refundable/issued).
+    if len(token) > 4 and token.endswith("able"):
+        token = token[:-4]
+    elif len(token) > 3 and token.endswith("ed"):
+        token = token[:-2]
+    # Remove a trailing plural "s" (refunds -> refund).
+    elif len(token) > 3 and token.endswith("s"):
+        token = token[:-1]
+    # Remove a final silent "e" so issue and issued both become "issu".
+    if len(token) > 4 and token.endswith("e"):
+        token = token[:-1]
+    return token
+
+
+def tokenize(text: str) -> list[str]:
+    """Lowercase, split on non-alphanumeric characters, remove stopwords, stem."""
+    # Unicode alphanumeric runs keep words and numeric facts while splitting punctuation.
+    raw_tokens = re.findall(r"[^\W_]+", text.casefold())
+    # Remove only listed function words; negations, quantifiers, units, and facts stay.
+    return [_stem(token) for token in raw_tokens if token not in _STOPWORDS]
+
+
+def retrieve(
+    claim: str,
+    reference_sentences: list[str] | tuple[str, ...],
+    top_k: int = 2,
+) -> list[tuple[str, float]]:
+    """Rank reference sentences by IDF-weighted coverage of claim tokens."""
+    if top_k <= 0 or not reference_sentences:
+        return []
+
+    claim_tokens = set(tokenize(claim))
+    sentence_tokens = [set(tokenize(sentence)) for sentence in reference_sentences]
+    document_count = len(sentence_tokens)
+    document_frequency: dict[str, int] = {}
+    for tokens in sentence_tokens:
+        for token in tokens:
+            document_frequency[token] = document_frequency.get(token, 0) + 1
+
+    # Smooth IDF and add 1 so every term has positive weight, even ubiquitous terms.
+    idf = {
+        token: math.log((document_count + 1) / (frequency + 1)) + 1
+        for token, frequency in document_frequency.items()
+    }
+    # Use support-oriented coverage instead of cosine: evidence should cover claim
+    # content, while cosine's document-length denominator penalizes longer evidence.
+    weights = {token: math.log(document_count + 1) + 1 for token in claim_tokens}
+    for token in claim_tokens:
+        if token in idf:
+            weights[token] = idf[token]
+    total_weight = sum(weights.values())
+
+    scored: list[tuple[str, float, int]] = []
+    for sentence, tokens in zip(reference_sentences, sentence_tokens):
+        covered_weight = sum(weights[token] for token in claim_tokens if token in tokens)
+        score = covered_weight / total_weight if total_weight else 0.0
+        scored.append((sentence, score, len(sentence)))
+
+    # Python's stable sort preserves source order after score and shorter-length ties.
+    scored.sort(key=lambda item: (-item[1], item[2]))
+    return [(sentence, score) for sentence, score, _ in scored[:top_k]]
 
 
 def check(reference: str, answer: str) -> list[ClaimResult]:

@@ -1,10 +1,10 @@
-"""Interface and claim-splitting tests for the current checker stage."""
+"""Interface, claim-splitting, tokenization, and retrieval tests for this stage."""
 
 import unittest
 from dataclasses import FrozenInstanceError
 import json
 
-from policy_checker import EXAMPLES_DIR, ClaimResult, Verdict, split_claims
+from policy_checker import EXAMPLES_DIR, ClaimResult, Verdict, retrieve, split_claims, tokenize
 
 
 class InterfaceTests(unittest.TestCase):
@@ -102,6 +102,43 @@ class SplitClaimTests(unittest.TestCase):
 
     def test_empty_input_has_no_claims(self) -> None:
         self.assertEqual(split_claims(" \n\t"), [])
+
+
+class TokenizationTests(unittest.TestCase):
+    def test_refund_forms_share_a_stem(self) -> None:
+        self.assertEqual(tokenize("refund refunded refundable refunds"), ["refund"] * 4)
+
+    def test_issue_and_issued_share_a_stem(self) -> None:
+        self.assertEqual(tokenize("issue issued"), ["issu", "issu"])
+
+    def test_negation_and_numbers_survive(self) -> None:
+        tokens = tokenize("not refundable within 30 days")
+        self.assertIn("not", tokens)
+        self.assertIn("30", tokens)
+
+
+class RetrievalTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.reference_sentences = split_claims(
+            (EXAMPLES_DIR / "reference.txt").read_text(encoding="utf-8")
+        )
+
+    def test_retrieves_expected_top_sentence_for_three_claims(self) -> None:
+        expected = {
+            "Customers may request a refund within 30 days of purchase.": self.reference_sentences[0],
+            "Refunds go to the original payment method.": self.reference_sentences[1],
+            "Shipping fees are refundable.": self.reference_sentences[2],
+        }
+        for claim, sentence in expected.items():
+            with self.subTest(claim=claim):
+                self.assertEqual(retrieve(claim, self.reference_sentences, top_k=1)[0][0], sentence)
+
+    def test_in_between_claim_retrieves_first_policy_sentence_in_top_two(self) -> None:
+        claim = (EXAMPLES_DIR / "answer_in_between.txt").read_text(encoding="utf-8")
+        claim = split_claims(claim)[0]
+        retrieved = retrieve(claim, self.reference_sentences, top_k=2)
+        self.assertIn(self.reference_sentences[0], [sentence for sentence, _ in retrieved])
 
 
 if __name__ == "__main__":
