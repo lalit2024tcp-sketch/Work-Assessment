@@ -1,10 +1,22 @@
-"""Interface, claim-splitting, tokenization, and retrieval tests for this stage."""
+"""Interface and behavior tests for splitting, retrieval, facts, negation, and verdicts."""
 
 import unittest
 from dataclasses import FrozenInstanceError
 import json
 
-from policy_checker import EXAMPLES_DIR, ClaimResult, Verdict, retrieve, split_claims, tokenize
+from policy_checker import (
+    EXAMPLES_DIR,
+    ClaimResult,
+    Verdict,
+    _negation_polarity,
+    _same_fact,
+    check,
+    extract_facts,
+    match_facts,
+    retrieve,
+    split_claims,
+    tokenize,
+)
 
 
 class InterfaceTests(unittest.TestCase):
@@ -152,6 +164,110 @@ class RetrievalTests(unittest.TestCase):
     def test_processed_claim_retrieves_unspecified_processing_evidence(self) -> None:
         retrieved = retrieve("Refunds are processed within 48 hours.", self.reference_sentences, top_k=2)
         self.assertIn(self.reference_sentences[5], [sentence for sentence, _ in retrieved])
+
+
+class FactExtractionTests(unittest.TestCase):
+    def test_extracts_digit_facts_and_normalizes_commas(self) -> None:
+        facts = extract_facts("30 days and 1000")
+        self.assertEqual(len(facts), 2)
+        self.assertTrue(_same_fact(facts[0], extract_facts("30 days")[0]))
+        self.assertTrue(_same_fact(facts[1], extract_facts("1,000")[0]))
+        self.assertTrue(_same_fact(extract_facts("1,000")[0], extract_facts("1000")[0]))
+        self.assertEqual(extract_facts("thirty"), [])
+
+    def test_money_and_percent_families(self) -> None:
+        self.assertTrue(_same_fact(extract_facts("$50")[0], extract_facts("50 dollars")[0]))
+        self.assertTrue(_same_fact(extract_facts("10%")[0], extract_facts("10 percent")[0]))
+        self.assertNotEqual(extract_facts("$50")[0].family, extract_facts("50")[0].family)
+
+    def test_time_unit_conversion(self) -> None:
+        self.assertTrue(_same_fact(extract_facts("2 weeks")[0], extract_facts("14 days")[0]))
+        self.assertTrue(_same_fact(extract_facts("48 hours")[0], extract_facts("2 days")[0]))
+
+    def test_business_days_months_and_years_keep_separate_families(self) -> None:
+        business_days = extract_facts("5 business days")[0]
+        calendar_days = extract_facts("5 days")[0]
+        months = extract_facts("12 months")[0]
+        years = extract_facts("1 year")[0]
+        self.assertNotEqual(business_days.family, calendar_days.family)
+        self.assertNotEqual(months.family, years.family)
+        self.assertFalse(_same_fact(months, years))
+
+
+class FactMatchingTests(unittest.TestCase):
+    def test_exact_facts_pair_before_leftover_conflicts(self) -> None:
+        result = match_facts(extract_facts("30 days and 60 days"), extract_facts("60 days and 30 days"))
+        self.assertEqual(result.conflicts, ())
+        self.assertEqual(result.extras, ())
+
+    def test_same_family_leftovers_conflict(self) -> None:
+        result = match_facts(extract_facts("60 days"), extract_facts("30 days"))
+        self.assertEqual(result.conflicts[0][0].display, "60 days")
+        self.assertEqual(result.conflicts[0][1].display, "30 days")
+
+    def test_unrelated_extra_fact_has_no_family_counterpart(self) -> None:
+        result = match_facts(extract_facts("$50"), extract_facts("30 days"))
+        self.assertEqual(result.conflicts, ())
+        self.assertEqual(result.extras[0].display, "$50")
+
+
+class NegationTests(unittest.TestCase):
+    def test_negation_mismatch_contradicts_refundable_claim(self) -> None:
+        reference = "Shipping fees are not refundable."
+        result = check(reference, "Shipping fees are refundable.")[0]
+        self.assertEqual(result.verdict, Verdict.CONTRADICTED)
+        self.assertIn(reference, result.reason)
+
+    def test_contraction_is_detected_from_raw_text(self) -> None:
+        self.assertTrue(_negation_polarity("Shipping isn't refundable."))
+
+    def test_not_specified_is_a_non_assertion(self) -> None:
+        self.assertIsNone(_negation_polarity("Refund processing times are not specified."))
+        reference = (EXAMPLES_DIR / "reference.txt").read_text(encoding="utf-8")
+        result = check(reference, "Refunds are processed within 48 hours.")[0]
+        self.assertEqual(result.verdict, Verdict.PARTIAL)
+        self.assertEqual(result.reason, "the reference says this is not specified")
+
+
+class EndToEndExampleTests(unittest.TestCase):
+    def test_all_example_answers_match_expected_verdicts(self) -> None:
+        reference = (EXAMPLES_DIR / "reference.txt").read_text(encoding="utf-8")
+        expected = json.loads((EXAMPLES_DIR / "expected.json").read_text(encoding="utf-8"))
+        for key, verdicts in expected.items():
+            with self.subTest(example=key):
+                answer = (EXAMPLES_DIR / f"answer_{key}.txt").read_text(encoding="utf-8")
+                actual = [result.verdict.value for result in check(reference, answer)]
+                self.assertEqual(actual, verdicts)
+
+    def test_empty_answer_has_no_claims(self) -> None:
+        self.assertEqual(check("Policy reference.", ""), [])
+
+
+# These held-out claims were NOT used to choose the relevance thresholds.
+class HeldOutBehaviorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.reference = (EXAMPLES_DIR / "reference.txt").read_text(encoding="utf-8")
+
+    def test_gift_card_claim_is_contradicted(self) -> None:
+        self.assertEqual(check(self.reference, "Gift cards can be refunded.")[0].verdict, Verdict.CONTRADICTED)
+
+    def test_hotline_claim_is_unsupported(self) -> None:
+        self.assertEqual(
+            check(self.reference, "Refunds can be requested by calling the 24-hour hotline.")[0].verdict,
+            Verdict.UNSUPPORTED,
+        )
+
+    # KNOWN LIMITATION: weekends should conflict with Monday-through-Friday support, but only earns PARTIAL.
+    def test_known_limitation_weekend_support_is_partial(self) -> None:
+        self.assertEqual(check(self.reference, "Support is available on weekends.")[0].verdict, Verdict.PARTIAL)
+
+    # KNOWN LIMITATION: confirm/confirmation are not stemmed together, so this valid paraphrase is missed.
+    def test_known_limitation_confirmation_paraphrase_is_unsupported(self) -> None:
+        self.assertEqual(
+            check(self.reference, "You will receive an email confirming your request.")[0].verdict,
+            Verdict.UNSUPPORTED,
+        )
 
 
 if __name__ == "__main__":

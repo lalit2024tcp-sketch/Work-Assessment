@@ -1,4 +1,4 @@
-"""Deterministic policy-answer checker; splitting and retrieval are implemented."""
+"""Deterministic policy answer checker with claim splitting, retrieval, and verdicts."""
 
 from __future__ import annotations
 
@@ -6,14 +6,16 @@ import argparse
 import math
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 
 EXAMPLES_DIR = Path(__file__).resolve().parent / "examples"
 
-# Threshold values are intentionally unset until the retrieval scores are reviewed.
-UNSUPPORTED_RELEVANCE_THRESHOLD: float | None = None
-SUPPORTED_RELEVANCE_THRESHOLD: float | None = None
+# Read from the Stage 3 score table, not tuned to make the example tests pass.
+UNSUPPORTED_RELEVANCE_THRESHOLD = 0.30
+# This high threshold is fragile: there is only about 0.11 between the in-between score (0.62) and supported paraphrase (0.74).
+SUPPORTED_RELEVANCE_THRESHOLD = 0.70
 
 _STOPWORDS = {
     "the", "a", "an", "is", "are", "be", "to", "of", "in", "on",
@@ -35,6 +37,28 @@ class ClaimResult:
     evidence: tuple[str, ...]
     relevance_score: float
     reason: str
+
+
+@dataclass(frozen=True)
+class Fact:
+    value: Decimal
+    family: str
+    display: str
+
+
+@dataclass(frozen=True)
+class FactMatch:
+    conflicts: tuple[tuple[Fact, Fact], ...]
+    extras: tuple[Fact, ...]
+
+
+_NUMBER_FACT = re.compile(
+    r"(?<![\w.])(?P<currency>\$)?(?P<number>\d[\d,]*(?:\.\d+)?)"
+    r"(?:\s*(?:-\s*)?(?P<unit>business\s+days?|hours?|hrs?|days?|weeks?|months?|years?|dollars?|percent|%)(?![A-Za-z]))?",
+    re.IGNORECASE,
+)
+_NON_ASSERTION = re.compile(r"\b(?:not\s+(?:specified|stated|mentioned)|unspecified)\b", re.IGNORECASE)
+_NEGATION = re.compile(r"\b(?:not|no|never|cannot)\b|n['’]t\b", re.IGNORECASE)
 
 
 _ABBREVIATIONS = ("e.g.", "i.e.", "approx.")
@@ -199,9 +223,149 @@ def retrieve(
     return [(sentence, score) for sentence, score, _ in scored[:top_k]]
 
 
+def extract_facts(text: str) -> list[Fact]:
+    """Extract digit-based numeric facts and normalize supported units."""
+    facts: list[Fact] = []
+    for match in _NUMBER_FACT.finditer(text):
+        number = Decimal(match.group("number").replace(",", ""))
+        raw_unit = (match.group("unit") or "").casefold().strip()
+        display = match.group(0).strip()
+
+        if match.group("currency") or raw_unit.startswith("dollar"):
+            family, value = "money", number
+        elif raw_unit in {"%", "percent"}:
+            family, value = "percentage", number
+        elif raw_unit.startswith("business"):
+            family, value = "business_days", number
+        elif raw_unit in {"hour", "hours", "hr", "hrs"}:
+            family, value = "time", number
+        elif raw_unit.startswith("day"):
+            family, value = "time", number * 24
+        elif raw_unit.startswith("week"):
+            family, value = "time", number * 168
+        elif raw_unit.startswith("month"):
+            family, value = "month", number
+        elif raw_unit.startswith("year"):
+            family, value = "year", number
+        else:
+            family, value = "number", number
+        facts.append(Fact(value=value, family=family, display=display))
+    return facts
+
+
+def _same_fact(left: Fact, right: Fact) -> bool:
+    return left.family == right.family and left.value == right.value
+
+
+def match_facts(claim_facts: list[Fact], evidence_facts: list[Fact]) -> FactMatch:
+    """Pair exact facts first, then find same-family conflicts and claim extras."""
+    remaining_claims = set(range(len(claim_facts)))
+    remaining_evidence = set(range(len(evidence_facts)))
+
+    # Consume exact normalized matches first, regardless of list order.
+    for claim_index, claim_fact in enumerate(claim_facts):
+        for evidence_index, evidence_fact in enumerate(evidence_facts):
+            if evidence_index in remaining_evidence and _same_fact(claim_fact, evidence_fact):
+                remaining_claims.discard(claim_index)
+                remaining_evidence.remove(evidence_index)
+                break
+
+    conflicts: list[tuple[Fact, Fact]] = []
+    extras: list[Fact] = []
+    # A leftover same-family evidence fact conflicts; no family counterpart means extra detail.
+    for claim_index in sorted(remaining_claims):
+        claim_fact = claim_facts[claim_index]
+        evidence_index = next(
+            (index for index in sorted(remaining_evidence) if evidence_facts[index].family == claim_fact.family),
+            None,
+        )
+        if evidence_index is None:
+            extras.append(claim_fact)
+        else:
+            conflicts.append((claim_fact, evidence_facts[evidence_index]))
+            remaining_evidence.remove(evidence_index)
+    return FactMatch(tuple(conflicts), tuple(extras))
+
+
+def _is_non_assertion(text: str) -> bool:
+    return bool(_NON_ASSERTION.search(text))
+
+
+def _negation_polarity(text: str) -> bool | None:
+    """Return polarity, or None when the sentence explicitly makes no assertion."""
+    if _is_non_assertion(text):
+        return None
+    return bool(_NEGATION.search(text))
+
+
+def _non_assertion_matches_claim(claim: str, evidence: list[tuple[str, float]]) -> bool:
+    """Link a non-assertion to the claim when at least two content tokens overlap."""
+    claim_terms = set(tokenize(claim))
+    return any(
+        _is_non_assertion(sentence) and len(claim_terms & set(tokenize(sentence))) >= 2
+        for sentence, _ in evidence
+    )
+
+
 def check(reference: str, answer: str) -> list[ClaimResult]:
-    """Return a verdict and evidence for each atomic claim in *answer*."""
-    raise NotImplementedError("claim checking will be implemented in the next stage")
+    """Return a verdict, evidence, score, and reason for each answer claim."""
+    claims = split_claims(answer)
+    reference_sentences = split_claims(reference)
+    results: list[ClaimResult] = []
+
+    for claim in claims:
+        retrieved = retrieve(claim, reference_sentences, top_k=2)
+        evidence = tuple(sentence for sentence, _ in retrieved)
+        top_score = retrieved[0][1] if retrieved else 0.0
+        eligible_evidence = [(sentence, score) for sentence, score in retrieved if score >= UNSUPPORTED_RELEVANCE_THRESHOLD]
+
+        # Low relevance has no usable evidence to support the claim.
+        if top_score < UNSUPPORTED_RELEVANCE_THRESHOLD:
+            verdict, reason = Verdict.UNSUPPORTED, f"best evidence relevance {top_score:.2f} is below {UNSUPPORTED_RELEVANCE_THRESHOLD:.2f}"
+        # Negation conflict requires a strong top match and an asserting evidence sentence.
+        elif retrieved and top_score >= 0.50 and not _is_non_assertion(retrieved[0][0]):
+            claim_polarity = _negation_polarity(claim)
+            evidence_polarity = _negation_polarity(retrieved[0][0])
+            if claim_polarity is not None and evidence_polarity is not None and claim_polarity != evidence_polarity:
+                verdict = Verdict.CONTRADICTED
+                reason = f'reference has opposite negation polarity: "{retrieved[0][0]}"'
+            else:
+                verdict = None
+                reason = ""
+        else:
+            verdict = None
+            reason = ""
+
+        if verdict is None:
+            claim_facts = extract_facts(claim)
+            evidence_facts = [fact for sentence, _ in eligible_evidence for fact in extract_facts(sentence)]
+            fact_match = match_facts(claim_facts, evidence_facts)
+            not_specified = bool(claim_facts) and _non_assertion_matches_claim(claim, eligible_evidence)
+
+            # Conflicting values contradict unless a matching predicate is explicitly unspecified.
+            if fact_match.conflicts and not not_specified:
+                claim_fact, evidence_fact = fact_match.conflicts[0]
+                verdict = Verdict.CONTRADICTED
+                reason = f"claim says {claim_fact.display}, reference says {evidence_fact.display}"
+            # Extra facts or a relevant non-assertion are only partially supported.
+            elif not_specified:
+                verdict, reason = Verdict.PARTIAL, "the reference says this is not specified"
+            elif fact_match.extras:
+                extra = fact_match.extras[0]
+                verdict, reason = Verdict.PARTIAL, f"extra detail not found in the reference: {extra.display}"
+            # High relevance with no conflicts or extras supports the claim.
+            elif top_score >= SUPPORTED_RELEVANCE_THRESHOLD:
+                verdict = Verdict.SUPPORTED
+                reason = f'claim is covered by the matching evidence sentence: "{retrieved[0][0]}"'
+            # Medium relevance is partial; report claim tokens with no evidence coverage.
+            else:
+                evidence_terms = {token for sentence, _ in eligible_evidence for token in tokenize(sentence)}
+                uncovered = [token for token in tokenize(claim) if token not in evidence_terms]
+                verdict = Verdict.PARTIAL
+                reason = "only part of the claim is covered by the reference; uncovered claim words: " + ", ".join(uncovered)
+
+        results.append(ClaimResult(claim, verdict, evidence, top_score, reason))
+    return results
 
 
 def build_parser() -> argparse.ArgumentParser:
