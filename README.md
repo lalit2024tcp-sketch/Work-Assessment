@@ -4,7 +4,7 @@ Small, deterministic checker for comparing answer claims with a reference policy
 
 ## Status
 
-Stage 4: claim splitting, tokenization, evidence retrieval, numeric fact matching, negation checks, and per-claim verdicts are implemented. CLI output and answer-level summary are not implemented yet.
+Stage 5: claim splitting, retrieval, per-claim verdicts, text/JSON CLI output, and demo checks are implemented.
 
 ## Interface
 
@@ -13,10 +13,14 @@ The four core verdict labels are `SUPPORTED`, `PARTIAL`, `UNSUPPORTED`, and `CON
 
 ## Run
 
-Planned CLI: `python policy_checker.py --reference FILE --answer FILE`.
-`--demo` resolves bundled fixtures from the `examples/` directory next to `policy_checker.py`, regardless of the current working directory. Demo checking is not implemented yet.
+```text
+python policy_checker.py --demo
+python policy_checker.py --reference examples/reference.txt --answer examples/answer_supported.txt
+python policy_checker.py --reference examples/reference.txt --answer examples/answer_supported.txt --json
+python -m unittest
+```
 
-Exit codes: `0` means every claim is `SUPPORTED`, `1` means at least one claim is not `SUPPORTED`, and `2` means a usage error.
+`--demo` finds fixtures relative to `policy_checker.py` and returns `0` when every actual verdict list matches `examples/expected.json`, or `1` if any case mismatches. In a regular check, exit code `0` means at least one claim exists and every claim is `SUPPORTED`; `1` means a claim is not supported or no claims were found; `2` means a usage or file-reading error. Text output includes per-claim evidence and reasons plus a verdict-count summary. `--json` prints one JSON object with results and summary counts.
 
 ## Tests
 
@@ -24,7 +28,7 @@ Run the standard-library test suite with `python -m unittest`.
 
 ## Known limitations
 
-The splitter uses sentence terminators followed by whitespace or end of text, plus newlines. It does not split on commas or semicolons, so compound claims joined with those marks remain one claim. It protects decimal points and the abbreviations `e.g.`, `i.e.`, `approx.`, and `etc.`. Filler removal recognizes a small set of exact phrases and will not catch every greeting or conversational aside. Fact extraction recognizes digits only; spelled-out numbers such as `thirty` are not extracted. Stemming is deliberately limited: `confirm` and `confirmation` remain different tokens because `-ation`, `-ion`, and `-ly` are not stemmed.
+The splitter uses sentence terminators followed by whitespace or end of text, plus newlines. It does not split on commas or semicolons, so compound claims joined with those marks remain one claim. It protects decimal points and the abbreviations `e.g.`, `i.e.`, `approx.`, and `etc.`. Filler removal recognizes a small set of exact phrases and will not catch every greeting or conversational aside. Fact extraction recognizes digits only; spelled-out numbers such as `thirty` are not extracted. Negation compares the claim only with the top evidence sentence, so a claim that blends details supported by different sentences can miss a contradiction. Stemming is deliberately limited: `confirm` and `confirmation` remain different tokens because `-ation`, `-ion`, and `-ly` are not stemmed.
 
 ## One thing I'd change
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
+import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
@@ -362,7 +364,10 @@ def check(reference: str, answer: str) -> list[ClaimResult]:
                 evidence_terms = {token for sentence, _ in eligible_evidence for token in tokenize(sentence)}
                 uncovered = [token for token in tokenize(claim) if token not in evidence_terms]
                 verdict = Verdict.PARTIAL
-                reason = "only part of the claim is covered by the reference; uncovered claim words: " + ", ".join(uncovered)
+                if not uncovered:
+                    reason = "claim words are spread across several reference sentences; none covers the whole claim"
+                else:
+                    reason = "only part of the claim is covered by the reference; uncovered claim words: " + ", ".join(uncovered)
 
         results.append(ClaimResult(claim, verdict, evidence, top_score, reason))
     return results
@@ -377,18 +382,126 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _summary_counts(results: list[ClaimResult]) -> dict[str, int]:
+    return {verdict.value: sum(result.verdict == verdict for result in results) for verdict in Verdict}
+
+
+def _emit_ascii(text: str, stream: object = None) -> None:
+    output = stream if stream is not None else sys.stdout
+    safe_text = text.encode("ascii", "backslashreplace").decode("ascii")
+    print(safe_text, file=output)
+
+
+def _print_text_results(results: list[ClaimResult]) -> None:
+    if not results:
+        _emit_ascii("No claims found in the answer.")
+    for index, result in enumerate(results, start=1):
+        if index > 1:
+            print()
+        _emit_ascii(f"Claim {index}")
+        _emit_ascii(f"Verdict: {result.verdict.value}")
+        _emit_ascii(f"Relevance score: {result.relevance_score:.2f}")
+        _emit_ascii(f"Claim text: {result.claim}")
+        _emit_ascii("Evidence:")
+        if result.evidence:
+            for sentence in result.evidence:
+                _emit_ascii(f"- {sentence}")
+        else:
+            _emit_ascii("- (none)")
+        _emit_ascii(f"Reason: {result.reason}")
+    counts = _summary_counts(results)
+    _emit_ascii(
+        f"Summary: {len(results)} claims: "
+        + ", ".join(f"{counts[verdict.value]} {verdict.value}" for verdict in Verdict)
+    )
+
+
+def _print_json_results(results: list[ClaimResult]) -> None:
+    payload = {
+        "results": [
+            {
+                "claim": result.claim,
+                "verdict": result.verdict.value,
+                "evidence": list(result.evidence),
+                "relevance_score": result.relevance_score,
+                "reason": result.reason,
+            }
+            for result in results
+        ],
+        "summary": {"total": len(results), **_summary_counts(results)},
+    }
+    # ensure_ascii keeps JSON output safe for legacy Windows console encodings.
+    _emit_ascii(json.dumps(payload, ensure_ascii=True, indent=2))
+
+
+def _read_utf8(path: Path, label: str) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        safe_path = str(path).replace("\r", " ").replace("\n", " ")
+        _emit_ascii(f"Error: cannot read {label} file '{safe_path}' ({type(error).__name__})", sys.stderr)
+        return None
+
+
+def _run_demo() -> int:
+    expected_path = EXAMPLES_DIR / "expected.json"
+    expected_text = _read_utf8(expected_path, "expected verdicts")
+    if expected_text is None:
+        return 2
+    try:
+        expected_by_key = json.loads(expected_text)
+    except json.JSONDecodeError:
+        _emit_ascii(f"Error: invalid JSON in '{expected_path}'", sys.stderr)
+        return 2
+
+    reference = _read_utf8(EXAMPLES_DIR / "reference.txt", "reference")
+    if reference is None:
+        return 2
+
+    all_match = True
+    for key, expected_verdicts in expected_by_key.items():
+        answer_path = EXAMPLES_DIR / f"answer_{key}.txt"
+        answer = _read_utf8(answer_path, f"answer for {key}")
+        if answer is None:
+            return 2
+        results = check(reference, answer)
+        actual_verdicts = [result.verdict.value for result in results]
+        matched = actual_verdicts == expected_verdicts
+        all_match = all_match and matched
+
+        _emit_ascii(f"Demo case: {key}")
+        _emit_ascii("Expected verdicts: " + (", ".join(expected_verdicts) or "(none)"))
+        _emit_ascii("Actual verdicts: " + (", ".join(actual_verdicts) or "(none)"))
+        _emit_ascii("MATCH" if matched else "MISMATCH")
+        _print_text_results(results)
+        print()
+    return 0 if all_match else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.demo:
-        # Resolve bundled fixtures from this module's location, independent of cwd.
-        if not EXAMPLES_DIR.is_dir():
-            parser.error(f"demo examples directory not found: {EXAMPLES_DIR}")
-        parser.error(f"demo checking is not implemented yet (fixtures: {EXAMPLES_DIR})")
+        if args.reference is not None or args.answer is not None or args.json:
+            parser.error("--demo cannot be combined with --reference, --answer, or --json")
+        return _run_demo()
     if args.reference is None or args.answer is None:
         parser.error("--reference and --answer are required unless --demo is used")
-    parser.error("checking and demo execution will be added in later stages")
-    return 2
+    reference = _read_utf8(args.reference, "reference")
+    if reference is None:
+        return 2
+    answer = _read_utf8(args.answer, "answer")
+    if answer is None:
+        return 2
+
+    results = check(reference, answer)
+    if args.json:
+        _print_json_results(results)
+        if not results:
+            _emit_ascii("No claims found in the answer.", sys.stderr)
+    else:
+        _print_text_results(results)
+    return 0 if results and all(result.verdict == Verdict.SUPPORTED for result in results) else 1
 
 
 if __name__ == "__main__":

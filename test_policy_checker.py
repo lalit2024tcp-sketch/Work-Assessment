@@ -3,6 +3,12 @@
 import unittest
 from dataclasses import FrozenInstanceError
 import json
+import subprocess
+import sys
+import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
 
 from policy_checker import (
     EXAMPLES_DIR,
@@ -13,6 +19,7 @@ from policy_checker import (
     check,
     extract_facts,
     match_facts,
+    main,
     retrieve,
     split_claims,
     tokenize,
@@ -162,6 +169,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertIn(self.reference_sentences[0], [sentence for sentence, _ in retrieved])
 
     def test_processed_claim_retrieves_unspecified_processing_evidence(self) -> None:
+        # This passes only about 0.001 above the 0.30 threshold (score 0.3009); a reference or stemmer change could make it UNSUPPORTED.
         retrieved = retrieve("Refunds are processed within 48 hours.", self.reference_sentences, top_k=2)
         self.assertIn(self.reference_sentences[5], [sentence for sentence, _ in retrieved])
 
@@ -268,6 +276,90 @@ class HeldOutBehaviorTests(unittest.TestCase):
             check(self.reference, "You will receive an email confirming your request.")[0].verdict,
             Verdict.UNSUPPORTED,
         )
+
+    # KNOWN LIMITATION: negation is checked only against top-1, so this blended claim misses the gift-card contradiction.
+    def test_known_limitation_blended_gift_card_claim_is_partial(self) -> None:
+        result = check(self.reference, "Gift cards are refundable within 30 days.")[0]
+        self.assertEqual(result.verdict, Verdict.PARTIAL)
+        self.assertEqual(
+            result.reason,
+            "claim words are spread across several reference sentences; none covers the whole claim",
+        )
+
+
+class CLITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.script = EXAMPLES_DIR.parent / "policy_checker.py"
+        cls.reference = EXAMPLES_DIR / "reference.txt"
+
+    def run_main(self, argv: list[str]) -> tuple[int, str, str]:
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            exit_code = main(argv)
+        return exit_code, stdout.getvalue(), stderr.getvalue()
+
+    def test_supported_and_unsupported_exit_codes(self) -> None:
+        supported = EXAMPLES_DIR / "answer_supported.txt"
+        unsupported = EXAMPLES_DIR / "answer_unsupported.txt"
+        self.assertEqual(self.run_main(["--reference", str(self.reference), "--answer", str(supported)])[0], 0)
+        self.assertEqual(self.run_main(["--reference", str(self.reference), "--answer", str(unsupported)])[0], 1)
+
+    def test_empty_answer_returns_one_and_prints_message(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            empty_answer = Path(temporary) / "empty.txt"
+            empty_answer.write_text(" \n", encoding="utf-8")
+            code, stdout, _ = self.run_main(["--reference", str(self.reference), "--answer", str(empty_answer)])
+        self.assertEqual(code, 1)
+        self.assertIn("No claims found in the answer.", stdout)
+
+    def test_missing_file_returns_two_and_one_line_error(self) -> None:
+        missing = EXAMPLES_DIR / "missing-reference.txt"
+        answer = EXAMPLES_DIR / "answer_supported.txt"
+        code, stdout, stderr = self.run_main(["--reference", str(missing), "--answer", str(answer)])
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertEqual(len(stderr.strip().splitlines()), 1)
+
+    def test_json_is_parseable_and_summary_matches_results(self) -> None:
+        answer = EXAMPLES_DIR / "answer_supported.txt"
+        code, stdout, stderr = self.run_main(
+            ["--reference", str(self.reference), "--answer", str(answer), "--json"]
+        )
+        payload = json.loads(stdout)
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(set(payload), {"results", "summary"})
+        self.assertEqual(
+            set(payload["results"][0]),
+            {"claim", "verdict", "evidence", "relevance_score", "reason"},
+        )
+        self.assertEqual(
+            set(payload["summary"]),
+            {"total", "SUPPORTED", "PARTIAL", "UNSUPPORTED", "CONTRADICTED"},
+        )
+        self.assertEqual(payload["summary"]["total"], len(payload["results"]))
+        self.assertEqual(sum(payload["summary"][verdict.value] for verdict in Verdict), len(payload["results"]))
+
+    def test_demo_matches_all_examples(self) -> None:
+        code, stdout, stderr = self.run_main(["--demo"])
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(stdout.count("MATCH\n"), 5)
+        self.assertNotIn("MISMATCH", stdout)
+
+    def test_demo_works_from_a_different_working_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            completed = subprocess.run(
+                [sys.executable, str(self.script), "--demo"],
+                cwd=temporary,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("MATCH", completed.stdout)
 
 
 if __name__ == "__main__":
