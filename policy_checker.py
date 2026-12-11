@@ -109,7 +109,6 @@ def split_claims(text: str) -> list[str]:
         logical_lines.append(current)
 
     for line in logical_lines:
-
         start = 0
         for index in range(len(line)):
             if _is_sentence_boundary(line, index):
@@ -124,17 +123,27 @@ def split_claims(text: str) -> list[str]:
     return claims
 
 
+def _collapse_doubled_consonant(token: str) -> str:
+    """Collapse doubled consonants other than ss and ll."""
+    doubled = len(token) > 1 and token[-1] == token[-2] and token[-1] not in "aeiou"
+    return token[:-1] if doubled and token[-2:] not in {"ss", "ll"} else token
+
+
 def _stem(token: str) -> str:
     """Apply a few readable suffix rules so common inflections share a stem."""
-    # Remove derivational "able" and past-tense "ed" endings (refund/refundable/issued).
+    # Strip -able while preserving the shared refund stem.
     if len(token) > 4 and token.endswith("able"):
         token = token[:-4]
+    # Strip -ing and collapse doubled consonants except ss and ll.
+    elif len(token) > 5 and token.endswith("ing"):
+        token = _collapse_doubled_consonant(token[:-3])
+    # Strip -ed and collapse doubled consonants except ss and ll.
     elif len(token) > 3 and token.endswith("ed"):
-        token = token[:-2]
-    # Remove a trailing plural "s" (refunds -> refund).
-    elif len(token) > 3 and token.endswith("s"):
+        token = _collapse_doubled_consonant(token[:-2])
+    # Strip plural -s, except endings that are part of ss, us, or is.
+    elif len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us", "is")):
         token = token[:-1]
-    # Remove a final silent "e" so issue and issued both become "issu".
+    # Strip a final silent -e so issue and issued both become issu.
     if len(token) > 4 and token.endswith("e"):
         token = token[:-1]
     return token
@@ -172,6 +181,7 @@ def retrieve(
     }
     # Use support-oriented coverage instead of cosine: evidence should cover claim
     # content, while cosine's document-length denominator penalizes longer evidence.
+    # Claim words absent from the reference get the highest IDF weight, so invented words count most against support.
     weights = {token: math.log(document_count + 1) + 1 for token in claim_tokens}
     for token in claim_tokens:
         if token in idf:

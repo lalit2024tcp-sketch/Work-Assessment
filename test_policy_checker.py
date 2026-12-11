@@ -111,6 +111,15 @@ class TokenizationTests(unittest.TestCase):
     def test_issue_and_issued_share_a_stem(self) -> None:
         self.assertEqual(tokenize("issue issued"), ["issu", "issu"])
 
+    def test_process_forms_share_a_stem(self) -> None:
+        self.assertEqual(tokenize("process processed processing processes"), ["process"] * 4)
+
+    def test_submit_forms_share_a_stem(self) -> None:
+        self.assertEqual(tokenize("submit submitted submitting"), ["submit"] * 3)
+
+    def test_business_and_process_are_not_mangled(self) -> None:
+        self.assertEqual(tokenize("business process"), ["business", "process"])
+
     def test_negation_and_numbers_survive(self) -> None:
         tokens = tokenize("not refundable within 30 days")
         self.assertIn("not", tokens)
@@ -139,6 +148,10 @@ class RetrievalTests(unittest.TestCase):
         claim = split_claims(claim)[0]
         retrieved = retrieve(claim, self.reference_sentences, top_k=2)
         self.assertIn(self.reference_sentences[0], [sentence for sentence, _ in retrieved])
+
+    def test_processed_claim_retrieves_unspecified_processing_evidence(self) -> None:
+        retrieved = retrieve("Refunds are processed within 48 hours.", self.reference_sentences, top_k=2)
+        self.assertIn(self.reference_sentences[5], [sentence for sentence, _ in retrieved])
 
 
 if __name__ == "__main__":

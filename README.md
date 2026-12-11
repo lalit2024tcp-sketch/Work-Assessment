@@ -4,7 +4,7 @@ Small, deterministic checker for comparing answer claims with a reference policy
 
 ## Status
 
-Stage 2: claim splitting is implemented. Retrieval, fact matching, verdict logic, and output are not implemented yet.
+Stage 3: claim splitting, tokenization, and evidence retrieval are implemented. Fact matching, verdict logic, and output are not implemented yet.
 
 ## Interface
 
@@ -24,7 +24,7 @@ Run the standard-library test suite with `python -m unittest`.
 
 ## Known limitations
 
-The splitter uses sentence terminators followed by whitespace or end of text, plus newlines. It does not split on commas or semicolons, so compound claims joined with those marks remain one claim. It protects decimal points and the abbreviations `e.g.`, `i.e.`, `approx.`, and `etc.`. Filler removal recognizes a small set of exact phrases and will not catch every greeting or conversational aside.
+The splitter uses sentence terminators followed by whitespace or end of text, plus newlines. It does not split on commas or semicolons, so compound claims joined with those marks remain one claim. It protects decimal points and the abbreviations `e.g.`, `i.e.`, `approx.`, and `etc.`. Filler removal recognizes a small set of exact phrases and will not catch every greeting or conversational aside. Stemming is deliberately limited: `confirm` and `confirmation` remain different tokens because `-ation`, `-ion`, and `-ly` are not stemmed.
 
 ## One thing I'd change
 
