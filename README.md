@@ -81,8 +81,8 @@ Other limitations:
 
 ## One thing I'd change
 
-To be filled in after reviewing the finished checker.
+I would check negation against every retrieved sentence that covers the claim's distinctive words, and split claims on semicolons. "Gift cards are refundable within 30 days." returned PARTIAL instead of CONTRADICTED because the 30-day sentence ranked first and the contradicting gift-card sentence ranked second. "Refunds go to the original payment method; shipping fees are refundable." also returned PARTIAL instead of CONTRADICTED because the payment-method sentence ranked first and the contradicting shipping-fee sentence ranked second. I did not make this change within the one-hour budget. Splitting on semicolons would change retrieval scores that the 0.30 and 0.70 thresholds were chosen against, so I would need to recheck every example.
 
 ## How I used Codex
 
-To be filled in with a short description of the assistance used.
+I asked for a plan before any code, then worked in stages on claim splitting, retrieval, facts and negation, the CLI, and documentation, reviewing diffs and stopping at my checkpoints. I revised the examples so the unsupported case was an invented claim, moved basic negation into the core, and specified exact fact matching rules. I flagged the inconsistent `process` / `processed` / `processing` stems and asked for a bounded fix. I set the exit-code and `--demo` behavior, then requested that displayed evidence include only sentences above the relevance threshold. I also corrected the stale "held-out" wording because those probe claims had been seen when the thresholds were chosen. I asked that score tables and failure cases be produced by running the checker, and the README records those measured results. I supplied the requirements and final decisions; Codex wrote the implementation, tests, and this documentation draft.
